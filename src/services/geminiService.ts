@@ -6,10 +6,10 @@ import {
 } from "@google/generative-ai";
 import { LetterQuestion, NikkudQuestion, SentenceQuestion } from "../types";
 
-const API_KEY = process.env.GEMINI_API_KEY || 'YOUR_GEMINI_API_KEY';
+const API_KEY = process.env.VITE_GEMINI_API_KEY || 'YOUR_GEMINI_API_KEY';
 
-if (!API_KEY) {
-    throw new Error("GEMINI_API_KEY environment variable not set.");
+if (!API_KEY || API_KEY === 'YOUR_GEMINI_API_KEY') {
+    throw new Error("VITE_GEMINI_API_KEY environment variable not set or is still the default placeholder.");
 }
 
 const genAI = new GoogleGenerativeAI(API_KEY);
