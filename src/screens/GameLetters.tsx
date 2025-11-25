@@ -1,149 +1,144 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { generateLetterQuestion } from '../services/geminiService';
 import { LetterQuestion } from '../types';
-import { playSound, speakHebrew } from '../services/audioService';
-import { LoaderCircle } from 'lucide-react';
+import { generateLetterQuestion } from '../services/geminiService';
+import { preloadImage } from '../services/imageService';
+import { speakHebrew, playSound } from '../services/audioService';
 
 interface GameLettersProps {
-    onGameComplete: (score: number) => void;
+    onComplete: (success: boolean) => void;
 }
 
-const SESSION_LENGTH = 5;
-const BUFFER_SIZE = 3;
+const QUESTIONS_PER_SESSION = 5;
 const API_THROTTLE_MS = 2000;
+const BUFFER_SIZE = 3;
 
-interface QueuedQuestion {
+interface QueuedLetterQuestion {
     question: LetterQuestion;
     imageUrl: string;
 }
 
-const GameLetters: React.FC<GameLettersProps> = ({ onGameComplete }) => {
-    const [currentQuestion, setCurrentQuestion] = useState<QueuedQuestion | null>(null);
+const GameLetters: React.FC<GameLettersProps> = ({ onComplete }) => {
+    const [currentQuestion, setCurrentQuestion] = useState<QueuedLetterQuestion | null>(null);
     const [score, setScore] = useState(0);
-    const [questionsAnswered, setQuestionsAnswered] = useState(0);
-    const [isLoading, setIsLoading] = useState(true);
-    const [isTransitioning, setIsTransitioning] = useState(false);
-
-    const questionQueue = useRef<QueuedQuestion[]>([]);
+    const [isCorrect, setIsCorrect] = useState<boolean | null>(null);
+    
+    const queue = useRef<QueuedLetterQuestion[]>([]);
+    const usedWords = useRef<string[]>([]);
     const isFetching = useRef(false);
-    const excludedWords = useRef<string[]>([]);
+    const lastApiCall = useRef<number>(0);
+
+    const popQuestion = useCallback(() => {
+        const nextQuestion = queue.current.shift();
+        setCurrentQuestion(nextQuestion || null);
+        setIsCorrect(null);
+        if (nextQuestion) {
+            speakHebrew(`מצא את האות ${nextQuestion.question.correctAnswer}`);
+        }
+    }, []);
 
     const fillBuffer = useCallback(async () => {
-        if (isFetching.current || questionQueue.current.length >= BUFFER_SIZE) {
+        if (isFetching.current || queue.current.length >= BUFFER_SIZE) {
+            return;
+        }
+
+        const now = Date.now();
+        if (now - lastApiCall.current < API_THROTTLE_MS) {
+            // Respect the throttle delay
             return;
         }
 
         isFetching.current = true;
+        lastApiCall.current = now;
+
         try {
-            while (questionQueue.current.length < BUFFER_SIZE) {
-                const question = await generateLetterQuestion(excludedWords.current);
-                excludedWords.current.push(question.correctAnswer);
-                
-                const imageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(question.imageDescription)}?seed=${Math.random()}`;
+            const question = await generateLetterQuestion(usedWords.current);
+            usedWords.current.push(question.correctAnswer);
 
-                const image = new Image();
-                image.src = imageUrl;
+            const seed = `${question.imageDescription} ${question.correctAnswer}`;
+            const imageUrl = `https://api.unsplash.com/random/800x600?${seed}`;
+            
+            // **Strict Preloading:** Only add to queue after image is loaded
+            await preloadImage(imageUrl);
+            
+            queue.current.push({ question, imageUrl });
 
-                await new Promise((resolve, reject) => {
-                    image.onload = resolve;
-                    image.onerror = reject;
-                });
-                
-                const newQueuedQuestion: QueuedQuestion = { question, imageUrl };
-                
-                if (questionQueue.current.length < BUFFER_SIZE) {
-                    questionQueue.current.push(newQueuedQuestion);
-                }
-                 // Throttle API calls
-                 await new Promise(resolve => setTimeout(resolve, API_THROTTLE_MS));
+            // If the game hasn't started yet, pop the first question
+            if (!currentQuestion) {
+                popQuestion();
             }
         } catch (error) {
-            console.error("Error pre-fetching question:", error);
+            console.error("Failed to generate letter question:", error);
+            // Optional: Implement a retry mechanism or user feedback
         } finally {
             isFetching.current = false;
         }
-    }, []);
+    }, [currentQuestion, popQuestion]);
 
     useEffect(() => {
+        // Initial fill and set up interval to keep buffer full
         fillBuffer();
+        const interval = setInterval(fillBuffer, API_THROTTLE_MS + 100); // Check slightly more often than throttle
+        return () => clearInterval(interval);
     }, [fillBuffer]);
 
-    useEffect(() => {
-        if (!currentQuestion && questionQueue.current.length > 0) {
-            const nextQuestion = questionQueue.current.shift();
-            if (nextQuestion) {
-                setCurrentQuestion(nextQuestion);
-                setIsLoading(false);
-                speakHebrew(`מצא את האות ${nextQuestion.question.correctAnswer}`);
-            }
-            fillBuffer();
-        }
-    }, [currentQuestion, fillBuffer]);
+    const handleSelect = (selectedOption: string) => {
+        if (!currentQuestion || isCorrect !== null) return;
 
+        const isAnswerCorrect = selectedOption === currentQuestion.question.correctAnswer;
+        setIsCorrect(isAnswerCorrect);
 
-    const handleAnswer = (answer: string) => {
-        if (isTransitioning) return;
-
-        if (answer === currentQuestion?.question.correctAnswer) {
+        if (isAnswerCorrect) {
             playSound('correct');
-            setScore(prev => prev + 10);
-        } else {
-            playSound('wrong');
-        }
-
-        setQuestionsAnswered(prev => prev + 1);
-        setIsTransitioning(true);
-
-        setTimeout(() => {
-            if (questionsAnswered + 1 >= SESSION_LENGTH) {
-                onGameComplete(score + (answer === currentQuestion?.question.correctAnswer ? 10 : 0));
+            speakHebrew('נכון מאוד!');
+            
+            const newScore = score + 1;
+            // **Immediate Win Check**
+            if (newScore >= QUESTIONS_PER_SESSION) {
+                setTimeout(() => onComplete(true), 1500); // Allow sound to play
             } else {
-                const nextQuestion = questionQueue.current.shift();
-                if (nextQuestion) {
-                    setCurrentQuestion(nextQuestion);
-                    speakHebrew(`מצא את האות ${nextQuestion.question.correctAnswer}`);
-                    fillBuffer();
-                } else {
-                    setIsLoading(true); // show loader if queue is empty
-                }
-                setIsTransitioning(false);
+                setScore(newScore);
+                // **Zero Latency Transition**
+                setTimeout(() => {
+                    popQuestion();
+                    fillBuffer(); // Trigger buffer fill immediately after popping
+                }, 1500);
             }
-        }, 1000);
+        } else {
+            playSound('incorrect');
+            speakHebrew('אוי, נסה שוב');
+            setTimeout(() => setIsCorrect(null), 1500); // Reset for another try
+        }
     };
-
-    if (isLoading || !currentQuestion) {
-        return (
-            <div className="flex justify-center items-center h-screen bg-blue-100">
-                <LoaderCircle className="animate-spin text-blue-500" size={64} />
-                <p className="text-2xl ml-4">טוען שאלות...</p>
-            </div>
-        );
+    
+    if (!currentQuestion) {
+        return <div className="loading-spinner">טוען משחק...</div>;
     }
 
     const { question, imageUrl } = currentQuestion;
 
     return (
-        <div className="flex flex-col items-center justify-center min-h-screen bg-sky-100 p-4">
-            <h1 className="text-4xl font-bold text-blue-800 mb-4">מצא את האות</h1>
-            <div className="w-full max-w-md bg-white rounded-lg shadow-lg p-6">
-                <img src={imageUrl} alt={question.imageDescription} className="w-full h-64 object-cover rounded-md mb-6" />
-                <div className="grid grid-cols-2 gap-4">
-                    {question.options.map((option) => (
-                        <button
-                            key={option}
-                            onClick={() => handleAnswer(option)}
-                            className={`p-4 text-3xl font-bold text-white rounded-lg shadow-md transition-transform transform hover:scale-105 ${
-                                isTransitioning ? 'bg-gray-400' : 'bg-blue-500 hover:bg-blue-600'
-                            }`}
-                            disabled={isTransitioning}
-                        >
-                            {option}
-                        </button>
-                    ))}
-                </div>
+        <div className="game-container letters-game">
+            <div className="progress-bar">
+                <div className="progress" style={{ width: `${(score / QUESTIONS_PER_SESSION) * 100}%` }}></div>
             </div>
-            <div className="absolute top-4 right-4 text-2xl font-bold text-yellow-500">
-                ניקוד: {score}
+            
+            <h2 className="question-title">מצא את האות: {question.correctAnswer}</h2>
+            
+            <div className="image-container">
+                <img src={imageUrl} alt={question.imageDescription} className="game-image"/>
+            </div>
+
+            <div className="options-container">
+                {question.options.map((option) => (
+                    <button 
+                        key={option}
+                        className={`option-button ${isCorrect === true && option === question.correctAnswer ? 'correct' : ''} ${isCorrect === false && option === question.correctAnswer ? 'incorrect-reveal' : ''}`}
+                        onClick={() => handleSelect(option)}
+                        disabled={isCorrect !== null}
+                    >
+                        {option}
+                    </button>
+                ))}
             </div>
         </div>
     );

@@ -1,9 +1,8 @@
-
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { NikkudQuestion } from '../types';
 import { generateNikkudQuestion } from '../services/geminiService';
 import { preloadImage } from '../services/imageService';
-import { speak, playSound } from '../services/audioService';
+import { speakHebrew, playSound } from '../services/audioService';
 
 interface GameNikkudProps {
     onComplete: (success: boolean) => void;
@@ -11,14 +10,20 @@ interface GameNikkudProps {
 
 const QUESTIONS_PER_SESSION = 5;
 const API_THROTTLE_MS = 2000;
+const BUFFER_SIZE = 3;
+
+interface QueuedNikkudQuestion {
+    question: NikkudQuestion;
+    imageUrl: string;
+}
 
 const GameNikkud: React.FC<GameNikkudProps> = ({ onComplete }) => {
-    const [currentQuestion, setCurrentQuestion] = useState<NikkudQuestion | null>(null);
+    const [currentQuestion, setCurrentQuestion] = useState<QueuedNikkudQuestion | null>(null);
     const [score, setScore] = useState(0);
-    const [usedWords, setUsedWords] = useState<string[]>([]);
     const [isCorrect, setIsCorrect] = useState<boolean | null>(null);
 
-    const queue = useRef<NikkudQuestion[]>([]);
+    const queue = useRef<QueuedNikkudQuestion[]>([]);
+    const usedWords = useRef<string[]>([]);
     const isFetching = useRef(false);
     const lastApiCall = useRef<number>(0);
 
@@ -27,12 +32,12 @@ const GameNikkud: React.FC<GameNikkudProps> = ({ onComplete }) => {
         setCurrentQuestion(nextQuestion || null);
         setIsCorrect(null);
         if (nextQuestion) {
-            speak(nextQuestion.sentence.replace('_', 'מה'));
+            speakHebrew(nextQuestion.question.sentence.replace('_', 'איך אומרים'));
         }
     }, []);
 
     const fillBuffer = useCallback(async () => {
-        if (isFetching.current || queue.current.length >= 3) {
+        if (isFetching.current || queue.current.length >= BUFFER_SIZE) {
             return;
         }
 
@@ -45,47 +50,45 @@ const GameNikkud: React.FC<GameNikkudProps> = ({ onComplete }) => {
         lastApiCall.current = now;
 
         try {
-            const newQuestion = await generateNikkudQuestion(usedWords);
-            
-            // Ensure we don't use the same word again in this session
-            setUsedWords(prev => [...prev, newQuestion.correctAnswer]);
+            const question = await generateNikkudQuestion(usedWords.current);
+            usedWords.current.push(question.correctAnswer);
 
-            // Preload the image before adding to queue
-            const seed = `${newQuestion.imageDescription} ${newQuestion.correctAnswer}`;
-            await preloadImage(seed);
+            const seed = `${question.imageDescription} ${question.correctAnswer}`;
+            const imageUrl = `https://api.unsplash.com/random/800x600?${seed}`;
             
-            queue.current.push(newQuestion);
+            await preloadImage(imageUrl);
+            
+            queue.current.push({ question, imageUrl });
 
             if (!currentQuestion) {
                 popQuestion();
             }
         } catch (error) {
             console.error("Failed to generate nikkud question:", error);
-            // In a real app, handle this error more gracefully
         } finally {
             isFetching.current = false;
         }
-    }, [usedWords, currentQuestion, popQuestion]);
+    }, [currentQuestion, popQuestion]);
 
     useEffect(() => {
         fillBuffer();
-        const interval = setInterval(fillBuffer, API_THROTTLE_MS);
+        const interval = setInterval(fillBuffer, API_THROTTLE_MS + 100);
         return () => clearInterval(interval);
     }, [fillBuffer]);
 
     const handleSelect = (selectedOption: string) => {
         if (!currentQuestion || isCorrect !== null) return;
 
-        const isAnswerCorrect = selectedOption === currentQuestion.correctAnswer;
+        const isAnswerCorrect = selectedOption === currentQuestion.question.correctAnswer;
         setIsCorrect(isAnswerCorrect);
 
         if (isAnswerCorrect) {
             playSound('correct');
-            speak('נכון מאוד!');
+            speakHebrew('מעולה!');
             
             const newScore = score + 1;
             if (newScore >= QUESTIONS_PER_SESSION) {
-                setTimeout(() => onComplete(true), 2000);
+                setTimeout(() => onComplete(true), 1500);
             } else {
                 setScore(newScore);
                 setTimeout(() => {
@@ -95,17 +98,16 @@ const GameNikkud: React.FC<GameNikkudProps> = ({ onComplete }) => {
             }
         } else {
             playSound('incorrect');
-            speak('אוי, נסה שוב');
+            speakHebrew('טעות, נסה שוב');
             setTimeout(() => setIsCorrect(null), 1500);
         }
     };
     
     if (!currentQuestion) {
-        return <div className="loading-spinner">טוען...</div>;
+        return <div className="loading-spinner">טוען משחק...</div>;
     }
     
-    const seed = `${currentQuestion.imageDescription} ${currentQuestion.correctAnswer}`;
-    const imageUrl = `https://api.unsplash.com/random/800x600?${seed}`;
+    const { question, imageUrl } = currentQuestion;
 
     return (
         <div className="game-container nikkud-game">
@@ -113,17 +115,17 @@ const GameNikkud: React.FC<GameNikkudProps> = ({ onComplete }) => {
                 <div className="progress" style={{ width: `${(score / QUESTIONS_PER_SESSION) * 100}%` }}></div>
             </div>
             
-            <h2 className="question-sentence">{currentQuestion.sentence}</h2>
+            <h2 className="question-sentence">{question.sentence}</h2>
             
             <div className="image-container">
-                <img src={imageUrl} alt={currentQuestion.imageDescription} className="game-image"/>
+                <img src={imageUrl} alt={question.imageDescription} className="game-image"/>
             </div>
 
             <div className="options-container">
-                {currentQuestion.options.map((option, index) => (
+                {question.options.map((option, index) => (
                     <button 
                         key={index}
-                        className={`option-button ${isCorrect === true && option === currentQuestion.correctAnswer ? 'correct' : ''} ${isCorrect === false && option === currentQuestion.correctAnswer ? 'incorrect-reveal' : ''}`}
+                        className={`option-button ${isCorrect === true && option === question.correctAnswer ? 'correct' : ''} ${isCorrect === false && option !== question.correctAnswer ? 'incorrect' : ''}`}
                         onClick={() => handleSelect(option)}
                         disabled={isCorrect !== null}
                     >

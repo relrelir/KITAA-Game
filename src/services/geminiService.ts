@@ -34,7 +34,7 @@ const safetySettings = [
 async function generate<T>(prompt: string, excludeWords: string[] = []): Promise<T> {
     const fullPrompt = `
         ${prompt}
-        ${excludeWords.length > 0 ? `Do NOT use the following words: ${excludeWords.join(", ")}` : ''}
+        ${excludeWords.length > 0 ? `Do NOT use the following words or concepts: ${excludeWords.join(", ")}` : ''}
         (Seed: ${Math.random()})
     `;
 
@@ -56,7 +56,7 @@ export const generateLetterQuestion = (excludeWords: string[] = []): Promise<Let
             },
             "required": ["options", "correctAnswer", "imageDescription"]
         }
-        Provide 4 options, one of which is the correct answer. The imageDescription should be a simple, visually distinct object or animal. Example: "A big red apple".
+        Provide 4 options, one of which is the correct answer. The imageDescription should be a simple, visually distinct object or animal. Example: "A big red apple". The correct answer is the first letter of the word describing the image.
     `;
     return generate<LetterQuestion>(prompt, excludeWords);
 };
@@ -75,8 +75,9 @@ export const generateNikkudQuestion = (excludeWords: string[] = []): Promise<Nik
             },
             "required": ["sentence", "options", "correctAnswer", "imageDescription"]
         }
-        The 'sentence' should be a short Hebrew phrase with one word missing its Nikkud.
-        The 'options' should be four versions of that word with different Nikkud.
+        The 'sentence' should be a short Hebrew phrase with one word presented without Nikkud (e.g., "ילד אכל תפוח").
+        The 'options' should be four versions of that word with different Nikkud. One must be correct.
+        The 'correctAnswer' is the correctly vocalized word.
         The 'imageDescription' should describe the sentence.
     `;
     return generate<NikkudQuestion>(prompt, excludeWords);
@@ -95,8 +96,8 @@ export const generateSentenceQuestion = (excludeWords: string[] = []): Promise<S
             },
             "required": ["sentenceParts", "correctOrder", "imageDescription"]
         }
-        'sentenceParts' is a shuffled array of words. 'correctOrder' is the array of words in the correct order.
-        The 'imageDescription' should describe the final sentence.
+        'sentenceParts' is a shuffled array of words. 'correctOrder' is the array of words in the correct order to form a logical sentence.
+        The 'imageDescription' should be a simple visual description of the final sentence.
     `;
     return generate<SentenceQuestion>(prompt, excludeWords);
 };

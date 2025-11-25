@@ -1,9 +1,8 @@
-
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { SentenceQuestion } from '../types';
 import { generateSentenceQuestion } from '../services/geminiService';
 import { preloadImage } from '../services/imageService';
-import { speak, playSound } from '../services/audioService';
+import { speakHebrew, playSound } from '../services/audioService';
 
 interface GameSentencesProps {
     onComplete: (success: boolean) => void;
@@ -11,15 +10,21 @@ interface GameSentencesProps {
 
 const QUESTIONS_PER_SESSION = 5;
 const API_THROTTLE_MS = 2000;
+const BUFFER_SIZE = 3;
+
+interface QueuedSentenceQuestion {
+    question: SentenceQuestion;
+    imageUrl: string;
+}
 
 const GameSentences: React.FC<GameSentencesProps> = ({ onComplete }) => {
-    const [currentQuestion, setCurrentQuestion] = useState<SentenceQuestion | null>(null);
+    const [currentQuestion, setCurrentQuestion] = useState<QueuedSentenceQuestion | null>(null);
     const [score, setScore] = useState(0);
-    const [usedWords, setUsedWords] = useState<string[]>([]); // To avoid repeating the main concept
     const [selectedParts, setSelectedParts] = useState<string[]>([]);
     const [isCorrect, setIsCorrect] = useState<boolean | null>(null);
 
-    const queue = useRef<SentenceQuestion[]>([]);
+    const queue = useRef<QueuedSentenceQuestion[]>([]);
+    const usedWords = useRef<string[]>([]);
     const isFetching = useRef(false);
     const lastApiCall = useRef<number>(0);
 
@@ -29,12 +34,12 @@ const GameSentences: React.FC<GameSentencesProps> = ({ onComplete }) => {
         setSelectedParts([]);
         setIsCorrect(null);
         if (nextQuestion) {
-            speak('בוא נרכיב משפט');
+            speakHebrew('בוא נרכיב משפט');
         }
     }, []);
 
     const fillBuffer = useCallback(async () => {
-        if (isFetching.current || queue.current.length >= 3) {
+        if (isFetching.current || queue.current.length >= BUFFER_SIZE) {
             return;
         }
 
@@ -47,18 +52,17 @@ const GameSentences: React.FC<GameSentencesProps> = ({ onComplete }) => {
         lastApiCall.current = now;
 
         try {
-            const newQuestion = await generateSentenceQuestion(usedWords);
-            
-            // Use the first word of the correct sentence as the "used word" to avoid topic repetition.
-            if (newQuestion.correctOrder.length > 0) {
-                 setUsedWords(prev => [...prev, newQuestion.correctOrder[0]]);
+            const question = await generateSentenceQuestion(usedWords.current);
+            if (question.correctOrder.length > 0) {
+                 usedWords.current.push(question.correctOrder[0]); // Use first word to avoid topic repetition
             }
 
-            // Preload the image before adding to queue
-            const seed = `${newQuestion.imageDescription}`;
-            await preloadImage(seed);
+            const seed = question.imageDescription;
+            const imageUrl = `https://api.unsplash.com/random/800x600?${seed}`;
             
-            queue.current.push(newQuestion);
+            await preloadImage(imageUrl);
+            
+            queue.current.push({ question, imageUrl });
 
             if (!currentQuestion) {
                 popQuestion();
@@ -68,59 +72,58 @@ const GameSentences: React.FC<GameSentencesProps> = ({ onComplete }) => {
         } finally {
             isFetching.current = false;
         }
-    }, [usedWords, currentQuestion, popQuestion]);
+    }, [currentQuestion, popQuestion]);
 
     useEffect(() => {
         fillBuffer();
-        const interval = setInterval(fillBuffer, API_THROTTLE_MS);
+        const interval = setInterval(fillBuffer, API_THROTTLE_MS + 100);
         return () => clearInterval(interval);
     }, [fillBuffer]);
 
     const handleSelectPart = (part: string) => {
-        if (isCorrect !== null) return;
-        setSelectedParts(prev => [...prev, part]);
-    };
-    
-    useEffect(() => {
-        if (!currentQuestion || selectedParts.length !== currentQuestion.correctOrder.length) {
-            return;
-        }
+        if (isCorrect !== null || !currentQuestion) return;
 
-        const isOrderCorrect = JSON.stringify(selectedParts) === JSON.stringify(currentQuestion.correctOrder);
-        setIsCorrect(isOrderCorrect);
+        const newSelectedParts = [...selectedParts, part];
+        setSelectedParts(newSelectedParts);
 
-        if (isOrderCorrect) {
-            playSound('correct');
-            const sentence = currentQuestion.correctOrder.join(' ');
-            speak(sentence);
-            
-            const newScore = score + 1;
-            if (newScore >= QUESTIONS_PER_SESSION) {
-                setTimeout(() => onComplete(true), 2000);
+        // Check for correctness only when the sentence is fully formed
+        if (newSelectedParts.length === currentQuestion.question.correctOrder.length) {
+            const isOrderCorrect = JSON.stringify(newSelectedParts) === JSON.stringify(currentQuestion.question.correctOrder);
+            setIsCorrect(isOrderCorrect);
+
+            if (isOrderCorrect) {
+                playSound('correct');
+                const sentence = currentQuestion.question.correctOrder.join(' ');
+                speakHebrew(sentence);
+                
+                const newScore = score + 1;
+                if (newScore >= QUESTIONS_PER_SESSION) {
+                    setTimeout(() => onComplete(true), 2000);
+                } else {
+                    setScore(newScore);
+                    setTimeout(() => {
+                        popQuestion();
+                        fillBuffer();
+                    }, 2000);
+                }
             } else {
-                setScore(newScore);
+                playSound('incorrect');
+                speakHebrew('סדר המילים לא נכון, נסה שוב');
                 setTimeout(() => {
-                    popQuestion();
-                    fillBuffer();
-                }, 2000);
+                    setSelectedParts([]);
+                    setIsCorrect(null);
+                }, 1500);
             }
-        } else {
-            playSound('incorrect');
-            speak('סדר המילים לא נכון, נסה שוב');
-            setTimeout(() => {
-                setSelectedParts([]);
-                setIsCorrect(null);
-            }, 1500);
         }
-
-    }, [selectedParts, currentQuestion, score, onComplete, popQuestion, fillBuffer]);
+    };
 
     if (!currentQuestion) {
-        return <div className="loading-spinner">טוען...</div>;
+        return <div className="loading-spinner">טוען משחק...</div>;
     }
     
-    const seed = `${currentQuestion.imageDescription}`;
-    const imageUrl = `https://api.unsplash.com/random/800x600?${seed}`;
+    const { question, imageUrl } = currentQuestion;
+    const availableParts = question.sentenceParts.filter(p => !selectedParts.find(sp => sp === p));
+
 
     return (
         <div className="game-container sentence-game">
@@ -129,19 +132,17 @@ const GameSentences: React.FC<GameSentencesProps> = ({ onComplete }) => {
             </div>
             
             <div className="sentence-display-area">
-                {selectedParts.join(' ')}
+                {selectedParts.join(' ') || '...'}
             </div>
             
             <div className="image-container">
-                <img src={imageUrl} alt={currentQuestion.imageDescription} className="game-image"/>
+                <img src={imageUrl} alt={question.imageDescription} className="game-image"/>
             </div>
 
             <div className="options-container">
-                {currentQuestion.sentenceParts
-                    .filter(part => !selectedParts.includes(part))
-                    .map((part, index) => (
+                {availableParts.map((part) => (
                     <button 
-                        key={index}
+                        key={part}
                         className="option-button"
                         onClick={() => handleSelectPart(part)}
                         disabled={isCorrect !== null}
